@@ -1402,7 +1402,7 @@ const el = k => (els[k] = els[k] || { textContent: '', value: '', innerHTML: '',
 const stubs = {
   document: { activeElement: null },
   lastAccountsList: [], accRealmFilter: 'all',
-  accGroupFilter: '', lastVisibleAccounts: [], syncGroupFilter: () => {},
+  accStatusFilter: '', accGroupFilter: '', groupBatchAccounts: [], syncGroupFilter: () => {},
   esc: x => String(x == null ? '' : x),
   remarkName: (uid, name) => name,
   rateLimitRowsHtml: () => '',
