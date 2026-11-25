@@ -1462,7 +1462,7 @@ func TestAppJSAccountProxyHiddenWhenEmpty(t *testing.T) {
 	}
 	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const src = fs.readFileSync(process.argv[2], 'utf8');
-const s = src.indexOf('const PROXY_STATES');
+const s = src.indexOf('function accountProxyHTML(');
 const e = src.indexOf('function populateProxySelect(');
 assert.ok(s >= 0 && e > s, 'accountProxyHTML block not found');
 const ctx = { Array, esc: x => String(x == null ? '' : x), proxyData: null };
