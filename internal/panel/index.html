@@ -1395,13 +1395,14 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
       </details>
 
       <div class="box">
-        <header>
+        <header class="account-toolbar">
           <h3>账号池</h3>
           <span class="vtabs" id="accRealmTabs">
             <button type="button" data-realm="all" class="on">全部<span class="cnt" id="accCntAll">0</span></button>
             <button type="button" data-realm="cn">国内版<span class="cnt" id="accCntCn">0</span></button>
             <button type="button" data-realm="global">国际版<span class="cnt" id="accCntGlobal">0</span></button>
           </span>
+          <select id="accStatusFilter" class="xs" aria-label="按状态筛选"><option value="">全部状态</option></select>
           <span class="grow"></span>
           <span class="note" id="accNote"></span>
           <!-- 分组筛选（issue #159）：账号的分组标签是服务端字段，这里只做筛选；
@@ -1411,6 +1412,7 @@ details.box > summary.box-sum .note { color: var(--ink-3); font-size: 12px; }
             <button class="xs" type="button" data-gact="checkin">组内签到</button>
             <button class="xs" type="button" data-gact="pause">组内暂停选号</button>
             <button class="xs" type="button" data-gact="resume">组内恢复选号</button>
+            <span class="note" id="accGroupScope" hidden>状态筛选仅过滤列表，组内批量按分区和分组执行。</span>
           </span>
           <button class="xs" id="btnRemarks" title="批量编辑账号备注（本机）与分组（服务端）">备注 / 分组</button>
           <button class="xs" id="btnAccExport" title="导出全部账号凭证（JSON，含 token，可直接导入另一个实例；不含暂停/禁用/分组这类运行态）">导出账号</button>
