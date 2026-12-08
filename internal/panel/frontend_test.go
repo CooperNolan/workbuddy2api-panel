@@ -1309,7 +1309,7 @@ func TestIndexHTMLConfigInputsUnique(t *testing.T) {
 	}
 }
 
-// TestAppJSRealmCreditsSummary 首页按国内版 / 国际版分别汇总当前可用积分与 7 日内到期总量，无到期时显示「7日内到期 0」。
+// TestAppJSRealmCreditsSummary 校验首页积分余额、总额度、已用和到期提醒的汇总口径。
 func TestAppJSRealmCreditsSummary(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -1319,19 +1319,21 @@ func TestAppJSRealmCreditsSummary(t *testing.T) {
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const s = src.indexOf('function summarizeRealmCredits(');
 const e = src.indexOf("$('accBody').addEventListener('click'");
+const quotaHelpers = src.slice(src.indexOf('function hasCreditQuota('), src.indexOf('function accountStatus('));
 assert.ok(s >= 0 && e > s, 'summarizeRealmCredits block not found');
 const els = {};
-const $ = id => (els[id] = els[id] || { textContent: '', className: '', style: {} });
-const ctx = { Date, Number, Math, String, Array, Object, isFinite, $ };
+const $ = id => (els[id] = els[id] || { textContent: '', innerHTML: '', className: '', hidden: false });
+const setHTML = (el, html) => { el.innerHTML = html; };
+const ctx = { Date, Number, Math, String, Array, Object, isFinite, $, setHTML };
 vm.createContext(ctx);
-vm.runInContext("'use strict';\n" + src.slice(s, e) + '\nthis.sum=summarizeRealmCredits;this.fmt=formatRealmCreditVal;this.exp=formatRealmExpiry;this.tile=renderRealmCreditTile;', ctx);
+vm.runInContext("'use strict';\n" + quotaHelpers + src.slice(s, e) + '\nthis.sum=summarizeRealmCredits;this.summary=renderCreditSummary;this.tile=renderRealmCreditTile;', ctx);
 
 const nowMs = Date.parse('2026-12-05T12:00:00+08:00');
 const mixed = ctx.sum([
   { realm: 'cn', credits: 1200, credits_total: 3000, credits_expiry_buckets: [{ date: '2026-12-06', remain: 30 }, { date: '2026-12-10', remain: 40 }, { date: '2026-12-25', remain: 500 }] },
   { realm: 'cn', credits: 300, credits_total: 1000, credits_expiry_buckets: [{ date: '2026-12-06', remain: 20 }] },
   { realm: 'global', credits: 500, credits_total: 1000, credits_earliest_expiry: '2026-12-18T10:00:00+08:00', credits_earliest_remaining: 150 },
-  { realm: 'cn', credits: 0, credits_total: -1 },
+  { realm: 'cn', credits: 2 ** 40, credits_total: -1 },
 ], nowMs);
 assert.equal(mixed.cn.count, 3);
 assert.equal(mixed.cn.rem, 1500);
@@ -1348,29 +1350,62 @@ assert.equal(mixed.global.exp7, 0);
 assert.equal(mixed.total.rem, 2000);
 assert.equal(mixed.total.exp7, 90);
 
-ctx.tile('cnV', 'cnM', 'cnE', mixed.cn);
-assert.equal(els.cnV.textContent, '1,500 · 含不限量');
-assert.ok(!els.cnV.textContent.includes('/'), 'should not show historical credits_total');
+assert.equal(ctx.summary('allV', 'allU', mixed.total, true), true);
+assert.equal(els.allV.innerHTML, '2,000<span class="credit-total">/ 5,000</span><span class="credit-unlimited">含不限量</span>');
+assert.equal(els.allU.innerHTML, '已用 <strong>3,000</strong><span class="credit-percent">（60%）</span>');
+assert.equal(els.allU.hidden, false);
+ctx.tile('cnV', 'cnU', 'cnM', 'cnE', mixed.cn);
+assert.equal(els.cnV.innerHTML, '1,500<span class="credit-total">/ 4,000</span><span class="credit-unlimited">含不限量</span>');
+assert.equal(els.cnU.innerHTML, '已用 <strong>2,500</strong><span class="credit-percent">（62.5%）</span>');
 assert.ok(els.cnM.textContent.includes('3 账号') && els.cnM.textContent.includes('含 1 不限量'));
 assert.equal(els.cnE.textContent, '7日内到期 90（明日 50）');
 assert.equal(els.cnE.className, 'rexp warn');
 
 // 单日到期（7 日后 12-12）应明确写「到期」而不是裸写「7日后」
 const singleDay = ctx.sum([{ realm: 'cn', credits: 100, credits_expiry_buckets: [{ date: '2026-12-12', remain: 31 }] }], nowMs);
-ctx.tile('sdV', 'sdM', 'sdE', singleDay.cn);
+ctx.tile('sdV', 'sdU', 'sdM', 'sdE', singleDay.cn);
 assert.equal(els.sdE.textContent, '7日内到期 31（12-12 到期）');
 assert.equal(els.sdE.className, 'rexp warn');
 
 // 7 日内无到期时固定显示「7日内到期 0」
-ctx.tile('glV', 'glM', 'glE', mixed.global);
-assert.equal(els.glV.textContent, '500');
+ctx.tile('glV', 'glU', 'glM', 'glE', mixed.global);
+assert.equal(els.glV.innerHTML, '500<span class="credit-total">/ 1,000</span>');
+assert.equal(els.glU.innerHTML, '已用 <strong>500</strong><span class="credit-percent">（50%）</span>');
 assert.equal(els.glE.textContent, '7日内到期 0');
 assert.equal(els.glE.className, 'rexp');
 
+for (const [credits, credits_total, allBalance, cnBalance] of [
+  [80, undefined, '380', '280'], [80, 0, '380', '280'],
+  [80, 79, '380', '280'], [null, 100, '300', '200'], [Infinity, 100, '300', '200'],
+]) {
+  const partial = ctx.sum([
+    { realm: 'cn', credits: 200, credits_total: 500 },
+    { realm: 'cn', credits, credits_total },
+    { realm: 'global', credits: 100, credits_total: 100, paused: true },
+    { realm: 'global', credits: 0, disabled: true, credits_raw: 300 },
+  ], nowMs);
+  assert.equal(ctx.summary('allV', 'allU', partial.total, true), false);
+  assert.equal(els.allV.innerHTML, allBalance);
+  assert.equal(els.allU.hidden, true);
+  assert.equal(els.allU.innerHTML, '');
+  ctx.tile('cnV', 'cnU', 'cnM', 'cnE', partial.cn);
+  assert.equal(els.cnV.innerHTML, cnBalance);
+  assert.equal(els.cnU.hidden, true);
+  ctx.tile('glV', 'glU', 'glM', 'glE', partial.global);
+  assert.equal(els.glV.innerHTML, '100<span class="credit-total">/ 100</span>');
+  assert.equal(els.glU.innerHTML, '已用 <strong>0</strong><span class="credit-percent">（0%）</span>');
+}
+
+const unlimited = ctx.sum([{ realm: 'cn', credits: 2 ** 40, credits_total: -1 }], nowMs);
+ctx.summary('allV', 'allU', unlimited.total, true);
+assert.equal(els.allV.innerHTML, '不限量');
+assert.equal(els.allU.hidden, true);
+
 const empty = ctx.sum([], nowMs);
-assert.equal(ctx.fmt(empty.total, true), '0');
-assert.equal(ctx.fmt(empty.global, false), '—');
-ctx.tile('emV', 'emM', 'emE', empty.global);
+ctx.summary('allV', 'allU', empty.total, true);
+assert.equal(els.allV.innerHTML, '0');
+ctx.tile('emV', 'emU', 'emM', 'emE', empty.global);
+assert.equal(els.emV.innerHTML, '—');
 assert.equal(els.emE.textContent, '暂无账号');
 console.log('OK');`
 	f, err := os.CreateTemp(t.TempDir(), "realmcred-*.cjs")
@@ -1386,11 +1421,11 @@ console.log('OK');`
 	}
 }
 
-// TestAppJSAccountCreditsNoProgressBar 账号池积分列只展示当前积分数字，不渲染进度条。
-func TestAppJSAccountCreditsNoProgressBar(t *testing.T) {
+// TestAppJSAccountCredits 额度有效时显示余额、总额、已用和比例，否则沿用余额展示。
+func TestAppJSAccountCredits(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node not installed; account credits bar test skipped")
+		t.Skip("node not installed; account credits test skipped")
 	}
 	script := `const fs = require('fs'), vm = require('vm'), assert = require('assert');
 const src = fs.readFileSync(process.argv[2], 'utf8');
@@ -1415,10 +1450,39 @@ const stubs = {
 };
 vm.createContext(stubs);
 vm.runInContext('let lastAccountsList = []; let accRealmFilter = "all";\n' + src.slice(s, e) + '\nthis.render = renderAccounts;', stubs);
-stubs.render([{ uid: 'u1', nickname: 'N1', realm: 'cn', credits: 1234, credits_total: 5000, success_count: 1, err_total: 0, in_flight: 0 }]);
-const html = el('accBody').innerHTML;
-assert.ok(html.includes('<td class="cred"') && html.includes('<div class="n">1,234</div>'), 'expected formatted credits without total');
+const account = { uid: 'u1', nickname: 'N1', realm: 'cn', credits: 1234, credits_total: 5000 };
+const render = fields => {
+  stubs.render([{ ...account, ...fields }]);
+  return el('accBody').innerHTML;
+};
+const html = render();
+assert.ok(html.includes('<td class="cred"') && html.includes('<div class="n">1,234<span class="credit-total"> / 5,000</span></div>'));
+assert.ok(html.includes('<div class="credit-used">已用 <strong>3,766</strong><span class="credit-percent">（75.3%）</span></div>'));
 assert.ok(!html.includes('class="bar"'), 'credits cell must not render progress bar');
+
+const depleted = render({ credits: 0 });
+assert.ok(depleted.includes('<div class="n">0<span class="credit-total"> / 5,000</span></div>'));
+assert.ok(depleted.includes('已用 <strong>5,000</strong><span class="credit-percent">（100%）</span>'));
+
+for (const credits_total of [undefined, null, 0, 1200, -2, Infinity]) {
+  const fallback = render({ credits_total });
+  assert.ok(fallback.includes('<div class="n">1,234</div>'));
+  assert.ok(!fallback.includes('class="credit-total"') && !fallback.includes('class="credit-used"'));
+}
+for (const credits of [undefined, null, NaN, Infinity]) {
+  const fallback = render({ credits });
+  assert.ok(fallback.includes('<div class="n">—</div>'));
+  assert.ok(!fallback.includes('class="credit-total"') && !fallback.includes('class="credit-used"'));
+}
+
+const unlimited = render({ enterprise: true, credits: 2 ** 40, credits_total: -1 });
+assert.ok(unlimited.includes('<div class="n">不限</div>'));
+assert.ok(!unlimited.includes('class="credit-used"'));
+
+const disabled = render({ disabled: true, credits: 0, credits_total: undefined, credits_raw: 1234 });
+assert.ok(disabled.includes('<div class="n">0</div>'));
+assert.ok(disabled.includes('冻结快照 1234'));
+assert.ok(!disabled.includes('class="credit-used"'));
 console.log('OK');`
 	f, err := os.CreateTemp(t.TempDir(), "acccred-*.cjs")
 	if err != nil {
@@ -1429,7 +1493,7 @@ console.log('OK');`
 	}
 	f.Close()
 	if out, err := exec.Command(node, f.Name(), "app.js").CombinedOutput(); err != nil {
-		t.Fatalf("account credits bar test failed: %v\n%s", err, out)
+		t.Fatalf("account credits test failed: %v\n%s", err, out)
 	}
 }
 

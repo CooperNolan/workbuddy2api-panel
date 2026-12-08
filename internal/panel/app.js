@@ -656,15 +656,19 @@ function renderAccounts(list) {
     // 企业版不限量：上游 limitNum == -1，网关以 credits_total=-1 透出（见 upstream
     // enterpriseUnlimitedTotal）。此时剩余额度不参与展示，直接标「不限」。
     const unlimited = s.credits_total === -1;
+    const remaining = Number(s.credits);
     const cred = unlimited ? '不限'
-      : (s.credits == null ? '—' : Number(s.credits).toLocaleString('zh-CN'));
+      : (s.credits != null && Number.isFinite(remaining) ? remaining.toLocaleString('zh-CN') : '—');
+    const creditTotal = !s.disabled && hasCreditQuota(s.credits, s.credits_total)
+      ? s.credits_total.toLocaleString('zh-CN') : '';
+    const creditTotalHTML = creditTotal ? '<span class="credit-total"> / ' + creditTotal + '</span>' : '';
     // 成本台账 tooltip（model_costs）：每模型实测单价（≤0 = 实测免费），运维据此
     // 看「为什么总选它」——免费号垄断 / 单价排序一眼可见。
     let credTip;
     if (unlimited) credTip = '企业版不限量（上游 limitNum=-1）';
     else {
-      credTip = (s.enterprise ? '企业版可用额度 ' : '当前可用积分 ')
-        + (s.credits == null ? '—' : Number(s.credits).toLocaleString('zh-CN'));
+      credTip = (s.enterprise ? '企业版可用额度 ' : '当前可用积分 ') + cred;
+      if (creditTotal) credTip += ' / 总额度 ' + creditTotal;
     }
     // 禁用号的 credits 是「当前可用量」= 0（见 pool.activeCredits），真实冻结快照在
     // credits_raw。行内仍显示 0（可用），但把快照放进 tooltip：否则运维看不到死号里
@@ -696,7 +700,9 @@ function renderAccounts(list) {
       '<td class="mark" aria-hidden="true"><i></i></td>' +
       '<td class="who"><div class="nm"><span class="nm-name" title="' + esc(rawWho) + '">' + nameHtml + '</span>' + tags + '</div><div class="id" title="uid: ' + esc(s.uid) + '">' + esc(short) + '</div>' + accountProxyHTML(s.uid) + '</td>' +
       '<td>' + tag + note + rateLimits + renewNote + '</td>' +
-      '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + '</div></td>' +
+      '<td class="cred" title="' + esc(credTip) + '"><div class="n">' + cred + creditTotalHTML + '</div>' +
+      (creditTotal ? '<div class="credit-used">' + formatCreditUsage(s.credits, s.credits_total) + '</div>' : '') +
+      '</td>' +
       '<td class="num">' + (s.success_count || 0) + ' <span style="color:var(--ink-3)">/</span> <span style="color:var(--bad)">' + (s.err_total || 0) + '</span></td>' +
       '<td class="num">' + (s.in_flight || 0) + '</td>' +
       '<td class="num usage-cell" title="' + esc(usageTitle) + '"><span class="usage-line" aria-label="' + esc(usageTitle) + '">' +
@@ -729,6 +735,17 @@ function renderAccounts(list) {
       ].filter(html => html !== null).map(html => html || '<span class="slot" aria-hidden="true"></span>').join('') +
       '</div></td></tr>';
   }).join(''));
+}
+
+function hasCreditQuota(remaining, total) {
+  return Number.isFinite(remaining) && Number.isFinite(total) &&
+    total > 0 && remaining >= 0 && remaining <= total;
+}
+
+function formatCreditUsage(remaining, total) {
+  const used = total - remaining;
+  const percent = (used / total).toLocaleString('zh-CN', { style: 'percent', maximumFractionDigits: 1 });
+  return '已用 <strong>' + used.toLocaleString('zh-CN') + '</strong><span class="credit-percent">（' + percent + '）</span>';
 }
 
 function accountStatus(s, now) {
@@ -1008,7 +1025,9 @@ async function loadOverview(quiet) {
     // 暂停选号单列（issue #125）：它只关选号、照常签到保活，与禁用是两种状态。
     if ($('sPaused')) $('sPaused').textContent = d.paused == null ? '-' : d.paused;
     const creditSum = summarizeRealmCredits(d.accounts || []);
-    $('sCredits').textContent = formatRealmCreditVal(creditSum.total, true);
+    const showTotal = renderCreditSummary('sCredits', 'sCreditsUsed', creditSum.total, true);
+    const totalLabel = $('sCreditsTotalLabel');
+    if (totalLabel) totalLabel.hidden = !showTotal;
     if ($('sCreditsExpBadge')) {
       const badge = $('sCreditsExpBadge');
       if (creditSum.total.exp7 > 0) {
@@ -1019,8 +1038,8 @@ async function loadOverview(quiet) {
         badge.className = 'hero-pct ok';
       }
     }
-    renderRealmCreditTile('sCreditsCn', 'sCreditsCnMeta', 'sCreditsCnExp', creditSum.cn);
-    renderRealmCreditTile('sCreditsGlobal', 'sCreditsGlobalMeta', 'sCreditsGlobalExp', creditSum.global);
+    renderRealmCreditTile('sCreditsCn', 'sCreditsCnUsed', 'sCreditsCnMeta', 'sCreditsCnExp', creditSum.cn);
+    renderRealmCreditTile('sCreditsGlobal', 'sCreditsGlobalUsed', 'sCreditsGlobalMeta', 'sCreditsGlobalExp', creditSum.global);
     $('sSticky').textContent = d.sticky_sessions;
     // 今日救援次数（issue #273）：按类型拼在悬停提示里，卡片上只放合计。
     if ($('sRescue')) {
@@ -1070,8 +1089,8 @@ async function loadOverview(quiet) {
   }
 }
 
-/* summarizeRealmCredits 按国内版（cn）与国际版（global）汇总当前可用积分与最近到期总量；
-   企业不限量账号（credits_total === -1）单独计数，不虚增数字。 */
+/* 汇总可用积分、总额度和最近到期总量。禁用号的积分是冻结快照，不计入可用额度；
+   不限量号单独计数，有限账号的额度数据不完整时只展示余额。 */
 function summarizeRealmCredits(accounts, nowMs) {
   const CST_OFF = 8 * 3600 * 1000;
   const DAY_MS = 24 * 3600 * 1000;
@@ -1098,20 +1117,28 @@ function summarizeRealmCredits(accounts, nowMs) {
     }
     return [];
   };
-  const mk = () => ({ rem: 0, count: 0, unlimited: 0, exp7: 0, dayTotals: {}, earliestDate: '', earliestDays: null, earliestAmt: 0 });
+  const mk = () => ({
+    rem: 0, capacity: 0, incompleteQuota: false, count: 0, unlimited: 0,
+    exp7: 0, dayTotals: {}, earliestDate: '', earliestDays: null, earliestAmt: 0,
+  });
   const total = mk(), cn = mk(), global = mk();
   for (const s of (accounts || [])) {
     if (!s) continue;
     const bucket = s.realm === 'global' ? global : cn;
-    const rem = Math.max(0, Number(s.credits) || 0);
-    const tot = Number(s.credits_total);
-    bucket.count += 1;
-    total.count += 1;
-    bucket.rem += rem;
-    total.rem += rem;
-    if (tot === -1) {
-      bucket.unlimited += 1;
-      total.unlimited += 1;
+    const balance = Number(s.credits);
+    const rem = Number.isFinite(balance) ? Math.max(0, balance) : 0;
+    const capacity = s.credits_total;
+    const validQuota = hasCreditQuota(s.credits, capacity);
+    for (const info of [total, bucket]) {
+      info.count += 1;
+      if (s.disabled) continue;
+      if (capacity === -1) {
+        info.unlimited += 1;
+      } else {
+        info.rem += rem;
+        if (validQuota) info.capacity += capacity;
+        else info.incompleteQuota = true;
+      }
     }
     for (const b of accBuckets(s)) {
       const days = dayDiff(b.date);
@@ -1137,11 +1164,25 @@ function summarizeRealmCredits(accounts, nowMs) {
   return { total: finalize(total), cn: finalize(cn), global: finalize(global) };
 }
 
-function formatRealmCreditVal(info, zeroWhenEmpty) {
-  if (!info || !info.count) return zeroWhenEmpty ? '0' : '—';
-  const remStr = info.rem.toLocaleString('zh-CN');
-  if (info.unlimited > 0) return info.rem > 0 ? remStr + ' · 含不限量' : '不限量';
-  return remStr;
+function renderCreditSummary(valId, usedId, info, zeroWhenEmpty = false) {
+  const val = $(valId), used = $(usedId);
+  const hasTotal = !!info && !info.incompleteQuota && hasCreditQuota(info.rem, info.capacity);
+  if (val) {
+    if (!info?.count) {
+      setHTML(val, zeroWhenEmpty ? '0' : '—');
+    } else if (info.unlimited && !info.capacity && !info.incompleteQuota) {
+      setHTML(val, '不限量');
+    } else {
+      setHTML(val, info.rem.toLocaleString('zh-CN') +
+        (hasTotal ? '<span class="credit-total">/ ' + info.capacity.toLocaleString('zh-CN') + '</span>' : '') +
+        (info.unlimited ? '<span class="credit-unlimited">含不限量</span>' : ''));
+    }
+  }
+  if (used) {
+    used.hidden = !hasTotal;
+    setHTML(used, hasTotal ? formatCreditUsage(info.rem, info.capacity) : '');
+  }
+  return hasTotal;
 }
 
 function formatRealmExpiry(info) {
@@ -1160,8 +1201,8 @@ function formatRealmExpiry(info) {
   return { text: '7日内到期 0', cls: '' };
 }
 
-function renderRealmCreditTile(valId, metaId, expId, info) {
-  if ($(valId)) $(valId).textContent = formatRealmCreditVal(info, false);
+function renderRealmCreditTile(valId, usedId, metaId, expId, info) {
+  renderCreditSummary(valId, usedId, info);
   if ($(metaId)) {
     if (!info || !info.count) {
       $(metaId).textContent = '0 账号';

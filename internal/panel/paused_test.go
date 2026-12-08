@@ -265,6 +265,7 @@ const src = fs.readFileSync(process.argv[2], 'utf8');
 // 从函数签名切会把它漏在窗口外（ReferenceError: overviewSig is not defined）。
 const start = src.indexOf("let overviewSig = ''");
 const end = src.indexOf("$('accBody').addEventListener");
+const quotaHelpers = src.slice(src.indexOf('function hasCreditQuota('), src.indexOf('function accountStatus('));
 assert.ok(start >= 0 && end > start, 'overviewSig declaration not found');
 assert.ok(src.slice(start, end).includes('async function loadOverview('), 'slice missed loadOverview');
 const inert = new Proxy(function () {}, {
@@ -275,11 +276,13 @@ let painted = null, accountsPainted = null;
 const fake = { version: 'v-test', total: 2, healthy: 2, cooling: 0, disabled: 0, sticky_sessions: 0,
   redis_mode: 'memory', in_flight_full: 0, uptime_sec: 60, accounts: [], model_locks: [{ model: 'glm-5.3', realm: 'cn', state: 'locked' }] };
 const ctx = { Math, Object, Array, JSON, Number, String,
-  api: async () => fake, $: () => inert, toast: () => {},
+  api: async () => fake, $: () => inert, setHTML: () => {}, toast: () => {},
+  renderExpirySnapshot: () => {},
+  console: { error: (_message, err) => { throw err; } },
   renderAccounts: v => { accountsPainted = v; },
   renderModelLocks: v => { painted = v; } };
 vm.createContext(ctx);
-vm.runInContext(src.slice(start, end) + '\nthis.loadOverview = loadOverview;', ctx);
+vm.runInContext(quotaHelpers + src.slice(start, end) + '\nthis.loadOverview = loadOverview;', ctx);
 (async () => {
   await ctx.loadOverview(true);
   assert.ok(Array.isArray(accountsPainted), '账号表应被渲染');

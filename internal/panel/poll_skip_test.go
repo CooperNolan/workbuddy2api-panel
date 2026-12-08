@@ -21,6 +21,7 @@ func TestAppJSPollSkipsUnchangedRender(t *testing.T) {
 const src = fs.readFileSync(process.argv[2], 'utf8');
 const s = src.indexOf("let overviewSig = ''");
 const e = src.indexOf("$('accBody').addEventListener", s);
+const quotaHelpers = src.slice(src.indexOf('function hasCreditQuota('), src.indexOf('function accountStatus('));
 assert.ok(s >= 0 && e > s, 'overviewSig slice anchors not found: s=' + s + ' e=' + e);
 assert.ok(src.slice(s, e).includes('async function loadOverview('), 'slice missed loadOverview');
 
@@ -40,7 +41,7 @@ const ctx = {
   pollAutoRefresh: true, pollIntervalMs: 5000, updateData: null,
 };
 vm.createContext(ctx);
-vm.runInContext(src.slice(s, e), ctx);
+vm.runInContext(quotaHelpers + src.slice(s, e), ctx);
 
 (async () => {
   const base = { total: 1, healthy: 1, cooling: 0, disabled: 0, paused: 0, sticky_sessions: 0,
